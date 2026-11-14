@@ -1,0 +1,188 @@
+#!/usr/bin/env bash
+# pld — start llama.cpp router (llama serve) and pi in one command.
+#
+# Usage:
+#   pld [pi args...] [-- llama args...]
+#                     Start the router if needed, then run pi. Args before
+#                     "--" are passed through to pi. Args after "--" are
+#                     appended to the llama serve command line after the
+#                     built-in flags, so they can override the defaults
+#                     (e.g. pld -- -ngl 32 -c 8192). Overriding --host/
+#                     --port this way desyncs the health check and pld
+#                     status, which use PLD_HOST/PLD_PORT.
+#   pld stop           Stop the router started by pld
+#   pld status         Show router health and loaded models
+#
+# Environment (all optional):
+#   PLD_HOST        bind address                    (default 127.0.0.1)
+#   PLD_PORT        server port                     (default 9931)
+#   PLD_MODELS_DIR  router model directory          (default $HOME/models)
+#   PLD_HF_HUB      HF hub cache scanned for GGUFs  (default ~/.cache/huggingface/hub)
+#   PLD_NGL         GPU layer offload               (default all)
+#   PLD_CTX         context size in tokens          (default 32768)
+#   PLD_STATE_DIR   pid/log directory               (default ${XDG_CACHE_HOME:-~/.cache}/pld)
+#
+# The router runs in router mode (no model arg), so pi can load/unload models
+# on demand via /llama. Models are discovered from the HF hub cache: every
+# snapshot directory containing a GGUF is symlinked into
+# PLD_MODELS_DIR/<owner>/<repo>/ (multimodal and multi-shard models must
+# live in their own subdirectory).
+set -euo pipefail
+
+HOST="${PLD_HOST:-127.0.0.1}"
+PORT="${PLD_PORT:-9931}"
+MODELS_DIR="${PLD_MODELS_DIR:-$HOME/models}"
+HF_HUB="${PLD_HF_HUB:-$HOME/.cache/huggingface/hub}"
+NGL="${PLD_NGL:-all}"
+CTX="${PLD_CTX:-32768}"
+STATE_DIR="${PLD_STATE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/pld}"
+LOG="$STATE_DIR/llama-serve.log"
+PIDFILE="$STATE_DIR/llama-serve.pid"
+BASE_URL="http://$HOST:$PORT"
+PI_ARGS=()
+LLAMA_ARGS=()
+
+log() { printf 'pld: %s\n' "$*" >&2; }
+
+healthy() { curl -fsS --max-time 2 "$BASE_URL/health" >/dev/null 2>&1; }
+
+# Symlink GGUF snapshots from the HF hub cache into MODELS_DIR so the router
+# can find them. Skips snapshots that contain only an mmproj file.
+sync_models() {
+  [[ -d $HF_HUB ]] || return 0
+  mkdir -p "$MODELS_DIR"
+  local snap repo_dir name dest f b files main
+  for snap in "$HF_HUB"/models--*/snapshots/*/; do
+    [[ -d $snap ]] || continue
+    snap="${snap%/}"
+    repo_dir="${snap%%/snapshots/*}"
+    name="${repo_dir##*/}"          # models--owner--repo
+    name="${name#models--}"         # owner--repo
+    name="${name/--//}"             # owner/repo
+    files=( "$snap"/*.gguf )
+    main=0
+    for f in "${files[@]}"; do
+      b="${f##*/}"
+      [[ $b != mmproj* ]] && main=1
+    done
+    [[ $main -eq 1 ]] || continue
+    dest="$MODELS_DIR/$name"
+    mkdir -p "$dest"
+    for f in "${files[@]}"; do
+      ln -sfn "$f" "$dest/${f##*/}"
+    done
+  done
+}
+
+start_server() {
+  mkdir -p "$STATE_DIR"
+  log "starting llama serve at $BASE_URL (log: $LOG)"
+  llama serve \
+    --models-dir "$MODELS_DIR" \
+    --no-models-autoload \
+    -ngl "$NGL" \
+    -c "$CTX" \
+    --host "$HOST" --port "$PORT" \
+    ${LLAMA_ARGS[@]+"${LLAMA_ARGS[@]}"} \
+    >>"$LOG" 2>&1 &
+  echo $! >"$PIDFILE"
+}
+
+wait_ready() {
+  local i
+  for ((i = 0; i < 120; i++)); do
+    if healthy; then return 0; fi
+    sleep 0.5
+  done
+  log "router not healthy after 60s; last log lines:"
+  tail -n 20 "$LOG" >&2 || true
+  return 1
+}
+
+pid_alive() {
+  local pid
+  [[ -f $PIDFILE ]] || return 1
+  pid="$(cat "$PIDFILE" 2>/dev/null || true)"
+  [[ -n $pid ]] && kill -0 "$pid" 2>/dev/null
+}
+
+cleanup() {
+  [[ -f $PIDFILE ]] || return 0
+  local pid
+  pid="$(cat "$PIDFILE" 2>/dev/null || true)"
+  if [[ -n $pid ]] && kill -0 "$pid" 2>/dev/null; then
+    kill "$pid" 2>/dev/null || true
+    # Give it a moment, then make sure it's gone.
+    for _ in 1 2 3 4 5; do
+      kill -0 "$pid" 2>/dev/null || break
+      sleep 0.2
+    done
+    kill -9 "$pid" 2>/dev/null || true
+  fi
+  rm -f "$PIDFILE"
+}
+
+run_pi() {
+  # Split args on the first "--": before it go to pi, after it to llama serve.
+  local a sep=0
+  for a in "$@"; do
+    if [[ $sep -eq 0 && $a == "--" ]]; then
+      sep=1
+    elif [[ $sep -eq 1 ]]; then
+      LLAMA_ARGS+=("$a")
+    else
+      PI_ARGS+=("$a")
+    fi
+  done
+  sync_models
+  local stop_on_exit=0 server_reused=0
+  if healthy; then
+    log "reusing llama serve already running at $BASE_URL"
+    server_reused=1
+  elif pid_alive; then
+    log "llama serve already starting; waiting for it..."
+    stop_on_exit=1
+    server_reused=1
+  else
+    start_server
+    stop_on_exit=1
+  fi
+  if [[ $server_reused -eq 1 && ${#LLAMA_ARGS[@]} -gt 0 ]]; then
+    log "warning: ignoring extra llama args (server already running): ${LLAMA_ARGS[*]}"
+  fi
+  if [[ $stop_on_exit -eq 1 ]]; then
+    trap cleanup EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    wait_ready || exit 1
+  fi
+  export LLAMA_BASE_URL="$BASE_URL"
+  local rc=0
+  pi ${PI_ARGS[@]+"${PI_ARGS[@]}"} || rc=$?
+  exit "$rc"
+}
+
+case "${1:-}" in
+stop)
+  if pid_alive; then
+    kill "$(cat "$PIDFILE")" 2>/dev/null || true
+    rm -f "$PIDFILE"
+    log "stopped llama serve"
+  else
+    rm -f "$PIDFILE"
+    log "no llama serve started by pld is running"
+  fi
+  ;;
+status)
+  if healthy; then
+    log "healthy at $BASE_URL"
+    curl -fsS "$BASE_URL/models" || true
+  else
+    log "not running at $BASE_URL"
+    exit 1
+  fi
+  ;;
+*)
+  run_pi "$@"
+  ;;
+esac
