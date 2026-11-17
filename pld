@@ -1,15 +1,16 @@
 #!/usr/bin/env bash
-# pld — start llama.cpp router (llama serve) and pi in one command.
+# pld — start llama.cpp router (llama serve) and run pi in a docker container.
 #
 # Usage:
 #   pld [pi args...] [-- llama args...]
-#                     Start the router if needed, then run pi. Args before
-#                     "--" are passed through to pi. Args after "--" are
-#                     appended to the llama serve command line after the
-#                     built-in flags, so they can override the defaults
-#                     (e.g. pld -- -ngl 32 -c 8192). Overriding --host/
-#                     --port this way desyncs the health check and pld
-#                     status, which use PLD_HOST/PLD_PORT.
+#                     Start the router if needed, then run pi in a Docker
+#                     container (built on first run). Args before "--" are
+#                     passed through to pi. Args after "--" are appended to
+#                     the llama serve command line after the built-in flags,
+#                     so they can override the defaults (e.g. pld -- -ngl 32
+#                     -c 8192). Overriding --host/--port this way desyncs the
+#                     health check and pld status, which use
+#                     PLD_HOST/PLD_PORT.
 #   pld stop           Stop the router started by pld
 #   pld status         Show router health and loaded models
 #
@@ -21,6 +22,7 @@
 #   PLD_NGL         GPU layer offload               (default all)
 #   PLD_CTX         context size in tokens          (default 32768)
 #   PLD_STATE_DIR   pid/log directory               (default ${XDG_CACHE_HOME:-~/.cache}/pld)
+#   PLD_IMAGE       docker image tag for pi     (default pi-llama-docker:latest)
 #
 # The router runs in router mode (no model arg), so pi can load/unload models
 # on demand via /llama. Models are discovered from the HF hub cache: every
@@ -39,6 +41,8 @@ STATE_DIR="${PLD_STATE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/pld}"
 LOG="$STATE_DIR/llama-serve.log"
 PIDFILE="$STATE_DIR/llama-serve.pid"
 BASE_URL="http://$HOST:$PORT"
+IMAGE="${PLD_IMAGE:-pi-llama-docker:latest}"
+SCRIPT_DIR="$(cd -- "$(dirname -- "$0")" && pwd)"
 PI_ARGS=()
 LLAMA_ARGS=()
 
@@ -99,6 +103,18 @@ wait_ready() {
   return 1
 }
 
+# Make sure the pi container image exists, building it from the repo on first run.
+ensure_pi_image() {
+  if docker image inspect "$IMAGE" >/dev/null 2>&1; then
+    return 0
+  fi
+  log "building image $IMAGE from $SCRIPT_DIR"
+  docker build --tag "$IMAGE" --file "$SCRIPT_DIR/Dockerfile" "$SCRIPT_DIR" || {
+    log "docker build failed"
+    exit 1
+  }
+}
+
 pid_alive() {
   local pid
   [[ -f $PIDFILE ]] || return 1
@@ -157,8 +173,22 @@ run_pi() {
     wait_ready || exit 1
   fi
   export LLAMA_BASE_URL="$BASE_URL"
+  ensure_pi_image
+  mkdir -p "$HOME/.pi/agent"
   local rc=0
-  pi ${PI_ARGS[@]+"${PI_ARGS[@]}"} || rc=$?
+  # The router is bound to the host's 127.0.0.1, so run on the host network
+  # (the container's 127.0.0.1 is the host's). $PWD becomes /workspace
+  # (pi's cwd) and $HOME/.pi/agent becomes pi's config dir (settings, auth,
+  # sessions), shared with the host and staying user-owned.
+  local tty_flags=()
+  if [[ -t 0 && -t 1 ]]; then tty_flags=( -it ); fi
+  docker run --rm ${tty_flags[@]} \
+    --network host \
+    -e LLAMA_BASE_URL="$BASE_URL" \
+    -v "$PWD:/workspace" \
+    -v "$HOME/.pi/agent:/workspace/.pi/agent" \
+    --user "$(id -u):$(id -g)" \
+    "$IMAGE" ${PI_ARGS[@]+"${PI_ARGS[@]}"} || rc=$?
   exit "$rc"
 }
 
