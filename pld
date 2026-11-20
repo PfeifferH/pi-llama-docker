@@ -2,9 +2,12 @@
 # pld — start llama.cpp router (llama serve) and run pi in a docker container.
 #
 # Usage:
-#   pld [pi args...] [-- llama args...]
+#   pld [--rebuild] [pi args...] [-- llama args...]
 #                     Start the router if needed, then run pi in a Docker
-#                     container (built on first run). Args before "--" are
+#                     container (built on first run). --rebuild forces a
+#                     rebuild of the Docker image even if it already exists,
+#                     e.g. after editing the Dockerfile to bump the pi
+#                     version. Args before "--" are
 #                     passed through to pi. Args after "--" are appended to
 #                     the llama serve command line after the built-in flags,
 #                     so they can override the defaults (e.g. pld -- -ngl 32
@@ -42,7 +45,15 @@ LOG="$STATE_DIR/llama-serve.log"
 PIDFILE="$STATE_DIR/llama-serve.pid"
 BASE_URL="http://$HOST:$PORT"
 IMAGE="${PLD_IMAGE:-pi-llama-docker:latest}"
-SCRIPT_DIR="$(cd -- "$(dirname -- "$0")" && pwd)"
+# Follow a symlink chain to the real script path, so the Dockerfile is found
+# relative to the repo even when pld is invoked via a symlink (e.g. a symlink
+# in ~/.local/bin). `cd -- "$(dirname -- ...)")` would resolve against the
+# symlink's own location otherwise.
+SCRIPT_PATH="$0"
+while [[ -L $SCRIPT_PATH ]]; do
+  SCRIPT_PATH="$(readlink -f "$SCRIPT_PATH")" || exit 1
+done
+SCRIPT_DIR="$(cd -- "$(dirname -- "$SCRIPT_PATH")" && pwd)"
 PI_ARGS=()
 LLAMA_ARGS=()
 
@@ -103,9 +114,11 @@ wait_ready() {
   return 1
 }
 
-# Make sure the pi container image exists, building it from the repo on first run.
+# Make sure the pi container image exists, building it from the repo on first
+# run, or always when REBUILD=1.
+REBUILD=0
 ensure_pi_image() {
-  if docker image inspect "$IMAGE" >/dev/null 2>&1; then
+  if [[ $REBUILD -eq 0 ]] && docker image inspect "$IMAGE" >/dev/null 2>&1; then
     return 0
   fi
   log "building image $IMAGE from $SCRIPT_DIR"
@@ -139,10 +152,13 @@ cleanup() {
 }
 
 run_pi() {
-  # Split args on the first "--": before it go to pi, after it to llama serve.
+  # Split args on the first "--": before it go to pi, after it to llama
+  # serve. --rebuild (before "--") forces a docker rebuild of the pi image.
   local a sep=0
   for a in "$@"; do
-    if [[ $sep -eq 0 && $a == "--" ]]; then
+    if [[ $a == "--rebuild" ]]; then
+      REBUILD=1
+    elif [[ $sep -eq 0 && $a == "--" ]]; then
       sep=1
     elif [[ $sep -eq 1 ]]; then
       LLAMA_ARGS+=("$a")
