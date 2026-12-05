@@ -6,7 +6,8 @@
 #
 # The image installs pi from npm and runs as an entrypoint, so any args
 # are forwarded to pi. The pld script passes --user <host uid>:<host gid>,
-# a host-network for reachability of the local llama.cpp router, and the
+# a host-network for reachability of the local backend server (strata or
+# the llama.cpp router), and the
 # working directory (and ~/.pi/agent config) as bind mounts.
 FROM node:24-bookworm-slim
 

@@ -1,17 +1,24 @@
 # pi-llama-docker
 
-A contained runtime for running pi inside a docker container while simultaneously spinning up llama.cpp.
+A contained runtime for running pi inside a docker container against the
+strata server (default) or the llama.cpp router.
 
 ## Usage
 
 ```
-pld [--rebuild] [pi args...] [-- llama args...]
+pld [--rebuild] [--mode strata|llama] [pi args...] [-- server args...]
 pld stop
 pld status
 ```
 
-- `pld` starts the llama.cpp router if needed, then runs pi in a Docker
-  container with the args before `--`. The container image is built
+- `--mode` selects the backend service: `strata` (default) or `llama`. In
+  strata mode, pi uses the strata provider configured in `~/.pi/agent`
+  (`models.json` / `settings.json`) and talks to the strata server managed
+  externally (`strata serve` / `strata runtime start`); pld starts no
+  server, it only checks that the strata server is healthy before running
+  pi. In llama mode, pld starts the llama.cpp router (`llama serve`) if
+  needed, then runs pi with `LLAMA_BASE_URL` pointing at it.
+- Args before `--` are passed through to pi. The container image is built
   automatically on first run from `Dockerfile` (override the tag with
   `PLD_IMAGE`); pi is pinned to match the locally installed version. Pass
   `--rebuild` to force a rebuild of the image even if it already exists,
@@ -19,15 +26,17 @@ pld status
   current working directory is mounted at `/workspace` inside the container,
   and `~/.pi/agent` (pi's settings, auth, and sessions) is shared with the
   host, so the container's pi and a host-installed pi interoperate.
-- Args after `--` are appended to the `llama serve` command line after the
-  built-in flags, so they can override the defaults:
+- Args after `--` are appended to the `llama serve` command line in llama
+  mode after the built-in flags, so they can override the defaults:
 
 ```
-pld -- -ngl 32 -c 8192
+pld --mode llama -- -ngl 32 -c 8192
 ```
 
-- `pld stop` stops the router started by pld; `pld status` shows router
-  health and loaded models.
+  In strata mode they are ignored with a warning, since the strata server
+  is managed externally.
+- `pld stop` stops the router started by pld (llama mode only); `pld
+  status` shows backend server health and loaded models.
 
 ## Environment variables
 
@@ -36,7 +45,7 @@ All optional:
 | Variable       | Description                              | Default                          |
 | -------------- | ---------------------------------------- | -------------------------------- |
 | `PLD_HOST`     | bind address                             | `127.0.0.1`                      |
-| `PLD_PORT`     | server port                              | `9931`                           |
+| `PLD_PORT`     | server port                              | `8080` (strata), `9931` (llama)  |
 | `PLD_MODELS_DIR` | router model directory                 | `$HOME/models`                   |
 | `PLD_HF_HUB`   | HF hub cache scanned for GGUFs         | `~/.cache/huggingface/hub`       |
 | `PLD_NGL`      | GPU layer offload                      | `all`                            |
