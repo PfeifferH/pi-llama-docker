@@ -10,7 +10,7 @@
 # working directory (and ~/.pi/agent config) as bind mounts.
 FROM node:24-bookworm-slim
 
-ARG PI_VERSION=1.6.0
+ARG PI_VERSION=1.8.0
 
 RUN apt-get update \
   && apt-get install -y --no-install-recommends bash ca-certificates git ripgrep \
