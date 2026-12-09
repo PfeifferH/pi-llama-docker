@@ -74,6 +74,51 @@ SERVER_ARGS=()
 
 log() { printf 'pld: %s\n' "$*" >&2; }
 
+usage() {
+  cat <<'EOF'
+pld — run pi in a Docker container against the strata server or llama.cpp router
+
+USAGE:
+  pld [-h] [--rebuild] [--mode strata|llama] [pi args...] [-- server args...]
+  pld stop
+  pld status
+
+COMMANDS:
+  stop            Stop the router started by pld (llama mode only)
+  status          Show backend server health and loaded models
+
+OPTIONS:
+  -h, --help      Show this help message and exit
+  --rebuild       Force a rebuild of the Docker image even if it exists
+  --mode <mode>   Select backend mode: strata (default) or llama
+
+ARGUMENTS:
+  [pi args...]    Arguments before "--" are passed through to pi
+  [-- server args...]  Arguments after "--" are appended to the llama serve
+                  command line (llama mode only; ignored with a warning in
+                  strata mode)
+
+ENVIRONMENT VARIABLES:
+  PLD_HOST        Bind address                    (default 127.0.0.1)
+  PLD_PORT        Server port                     (default 8080 for strata,
+                                                  9931 for llama)
+  PLD_MODELS_DIR  Router model directory          (default $HOME/models)
+  PLD_HF_HUB      HF hub cache scanned for GGUFs  (default ~/.cache/huggingface/hub)
+  PLD_NGL         GPU layer offload               (default all)
+  PLD_CTX         Context size in tokens          (default 128000)
+  PLD_STATE_DIR   Pid/log directory               (default ${XDG_CACHE_HOME:-~/.cache}/pld)
+  PLD_IMAGE       Docker image tag for pi         (default pi-llama-docker:latest)
+
+EXAMPLES:
+  pld                                     # run pi in Docker (strata mode)
+  pld --rebuild                           # rebuild image, then run pi
+  pld --mode llama                        # run pi with llama.cpp router
+  pld --mode llama -- -ngl 32 -c 8192     # override llama serve defaults
+  pld status                              # check server health
+  pld stop                                # stop the llama router
+EOF
+}
+
 healthy() { curl -fsS --max-time 2 "$BASE_URL/health" >/dev/null 2>&1; }
 
 # Symlink GGUF snapshots from the HF hub cache into MODELS_DIR so the router
@@ -264,6 +309,9 @@ run_pi() {
 }
 
 case "${1:-}" in
+-h|--help)
+  usage
+  ;;
 stop)
   if pid_alive; then
     kill "$(cat "$PIDFILE")" 2>/dev/null || true
