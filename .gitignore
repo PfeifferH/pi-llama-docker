@@ -1,1 +1,8 @@
 .npm/
+
+# Pi agent dir (bind-mounted host ~/.pi/agent in the Docker image):
+# contains auth.json, sessions, and local state — never commit it.
+.pi/agent/
+
+# Alternate pi agent dir used with --agent-dir (settings, auth, npm packages):
+pi-config/
