@@ -9,9 +9,12 @@
 # a host-network for reachability of the local backend server (strata or
 # the llama.cpp router), and the
 # working directory (and ~/.pi/agent config) as bind mounts.
-FROM node:24-bookworm-slim
+# Floating tag: always the latest Node.js release on Debian bookworm.
+FROM node:bookworm-slim
 
-ARG PI_VERSION=1.8.0
+# Install the latest published pi version by default. Override with
+# --build-arg PI_VERSION=<version> to pin a specific release.
+ARG PI_VERSION=latest
 
 RUN apt-get update \
   && apt-get install -y --no-install-recommends bash ca-certificates git ripgrep \
