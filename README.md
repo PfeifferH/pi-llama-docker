@@ -7,7 +7,7 @@ strata server (default) or the llama.cpp router.
 
 This project is written with AI assistance as a proof of concept of how well local AI can work for basic scripting. Mostly, this is written using Qwen 3.8-27b and Qwen 4-35b-a3b. Use this at your own discretion.
 
-If you are viewing this project on Github, then please not that this is a push mirror of my own locally-hosted Gitea instance [here](https://gitea.pfeifferjuhlin.se).
+If you are viewing this project on Github, then please not that this is a push mirror of my own locally-hosted Gitea instance [here](https://gitea.pfeifferjuhlin.se/hayden/pi-llama-docker).
 
 ## Usage
 
